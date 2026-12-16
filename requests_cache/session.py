@@ -269,8 +269,24 @@ class CacheMixin(MIXIN_BASE):
         if self._delete_filtered_response(response, actions):
             return response
 
-        # Dispatch any hooks here, because they are removed during serialization
-        return dispatch_hook('response', request.hooks, response, **kwargs)
+        return self._dispatch_hooks(request, response, cached_response, actions, **kwargs)
+
+    def _dispatch_hooks(
+        self,
+        request: PreparedRequest,
+        response: AnyResponse,
+        cached_response: Optional[CachedResponse],
+        actions: CacheActions,
+        **kwargs,
+    ) -> AnyResponse:
+        """Dispatch response hooks for a cached or generated response. Responses from the origin
+        already had their hooks dispatched by :py:meth:`requests.Session.send`, and dispatching them
+        again would call each hook twice. Hooks are removed during serialization, so a cached
+        response needs them dispatched here.
+        """
+        if response is cached_response or actions.error_504:
+            return dispatch_hook('response', request.hooks, response, **kwargs)
+        return response
 
     def _delete_filtered_response(self, response: AnyResponse, actions: CacheActions) -> bool:
         """If the response has been filtered out by ``filter_fn``, delete its cache

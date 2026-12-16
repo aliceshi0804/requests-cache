@@ -933,6 +933,65 @@ def test_hooks(mock_session):
         assert state[hook] == 5
 
 
+@pytest.mark.parametrize('url', [MOCKED_URL, MOCKED_URL_REDIRECT])
+def test_hooks__cache_miss(url, mock_session):
+    """On a cache miss, response hooks should be called the same number of times as with a plain
+    requests.Session: once per response received from the origin, including redirects
+    """
+    session = Session()
+    session.mount('http+mock://', mock_session.mock_adapter)
+    expected_calls = []
+    session.get(url, hooks={'response': lambda r, *args, **kwargs: expected_calls.append(r.url)})
+
+    calls = []
+    mock_session.get(url, hooks={'response': lambda r, *args, **kwargs: calls.append(r.url)})
+    assert calls == expected_calls
+
+    # A subsequent cache hit should call the hook once, with the cached response
+    calls.clear()
+    response = mock_session.get(
+        url, hooks={'response': lambda r, *args, **kwargs: calls.append(r.from_cache)}
+    )
+    assert response.from_cache is True
+    assert calls == [True]
+
+
+def test_hooks__revalidation(mock_session):
+    """If a cached response is revalidated with a 304, response hooks should be called once, with
+    the 304 response, as with a plain requests.Session
+    """
+    mock_session.settings.always_revalidate = True
+    mock_session.get(MOCKED_URL_ETAG)
+    mock_session.mock_adapter.register_uri('GET', MOCKED_URL_ETAG, status_code=304)
+
+    calls = []
+    response = mock_session.get(
+        MOCKED_URL_ETAG,
+        hooks={'response': lambda r, *args, **kwargs: calls.append(r.status_code)},
+    )
+    assert response.from_cache is True and response.revalidated is True
+    assert calls == [304]
+
+
+def test_hooks__stale_if_error(mock_session):
+    """If a request fails and a stale cached response is returned instead, response hooks should be
+    called once, with the cached response
+    """
+    mock_session.settings.stale_if_error = True
+    mock_session.settings.expire_after = 1
+    with time_travel(START_DT):
+        mock_session.get(MOCKED_URL)
+
+    calls = []
+    with patch.object(OriginalSession, 'send', side_effect=RequestException):
+        with time_travel(START_DT + timedelta(seconds=1.1)):
+            response = mock_session.get(
+                MOCKED_URL, hooks={'response': lambda r, *args, **kwargs: calls.append(r)}
+            )
+    assert response.from_cache is True
+    assert calls == [response]
+
+
 def test_expire_after_alias(mock_session):
     """CachedSession has an `expire_after` property for backwards-compatibility"""
     mock_session.expire_after = 60
